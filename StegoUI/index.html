@@ -107,6 +107,21 @@
   textarea:focus { outline: none; border-color: var(--jade); }
   textarea::placeholder { color: var(--muted); }
 
+  /* Optional passphrase. Leave it blank and nothing is encrypted. */
+  .secret { display: block; }
+  .secret > span {
+    display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px;
+    font-family: var(--font-mono); letter-spacing: 0.02em;
+  }
+  .secret input {
+    width: 100%; min-height: 44px; border-radius: 12px;
+    border: 1.5px dashed var(--hairline-strong); background: var(--raised);
+    color: var(--text); padding: 11px 14px; font-size: 15px;
+    font-family: var(--font-mono); transition: border-color .2s var(--ease);
+  }
+  .secret input:focus { outline: none; border-color: var(--jade); }
+  .secret input::placeholder { color: var(--muted); font-family: var(--font-ui); }
+
   .go {
     position: relative; overflow: hidden;
     background: var(--jade); color: var(--ink-on-jade); border: none;
@@ -394,6 +409,10 @@
         <input type="file" accept=".docx">
       </label>
       <textarea id="dxe-text" placeholder="Text to hide, e.g.  Good Afternoon"></textarea>
+      <label class="secret"><span>Password (optional)</span>
+        <input type="password" id="dxe-pw" autocomplete="new-password"
+               placeholder="leave blank to hide without encrypting">
+      </label>
       <button class="go" id="btn-dxe">Embed</button>
       <div class="msg" id="msg-dxe"></div>
     </div>
@@ -430,6 +449,10 @@
         <img class="hidden" alt="document preview">
         <input type="file" accept=".docx">
       </label>
+      <label class="secret"><span>Password (optional)</span>
+        <input type="password" id="dxv-pw" autocomplete="current-password"
+               placeholder="only if it was embedded with one">
+      </label>
       <button class="go" id="btn-dxv">Verify</button>
       <div class="msg" id="msg-dxv"></div>
     </div>
@@ -459,6 +482,10 @@
         <input type="file" accept=".pdf">
       </label>
       <textarea id="pde-text" placeholder="Text to hide, e.g.  Good Afternoon"></textarea>
+      <label class="secret"><span>Password (optional)</span>
+        <input type="password" id="pde-pw" autocomplete="new-password"
+               placeholder="leave blank to hide without encrypting">
+      </label>
       <button class="go" id="btn-pde">Embed</button>
       <div class="msg" id="msg-pde"></div>
     </div>
@@ -494,6 +521,10 @@
         <span class="hint">click to upload the .pdf produced by Embed</span>
         <img class="hidden" alt="document preview">
         <input type="file" accept=".pdf">
+      </label>
+      <label class="secret"><span>Password (optional)</span>
+        <input type="password" id="pdv-pw" autocomplete="current-password"
+               placeholder="only if it was embedded with one">
       </label>
       <button class="go" id="btn-pdv">Verify</button>
       <div class="msg" id="msg-pdv"></div>
@@ -630,13 +661,17 @@
     else { img.removeAttribute('src'); img.classList.add('hidden'); }
   }
 
+  // An empty box means "do not encrypt" — the server treats '' as absent.
+  const pw = id => $(id).value || undefined;
+
   function docEmbed(fmt, dropId, textId, btn, msg, res) {
     run(btn, msg, res, async () => {
       if (!files[dropId]) throw new Error(`upload the ${fmt.toUpperCase()} file first`);
       const text = $(textId).value;
       if (!text) throw new Error('enter some text to embed');
-      const j = await post(`/api/${fmt}/embed`, { doc: files[dropId], text });
       const tag = fmt === 'docx' ? 'dxe' : 'pde';
+      const j = await post(`/api/${fmt}/embed`,
+        { doc: files[dropId], text, password: pw(`${tag}-pw`) });
       $(`dl-${tag}`).href = j.doc;
       $(`size-${tag}`).textContent = kb(j.doc);
       showCarrier($(`out-${tag}`), j.preview);   // text-only docs have no picture
@@ -648,8 +683,9 @@
   function docVerify(fmt, dropId, btn, msg, res) {
     run(btn, msg, res, async () => {
       if (!files[dropId]) throw new Error(`upload the ${fmt.toUpperCase()} file first`);
-      const j = await post(`/api/${fmt}/verify`, { doc: files[dropId] });
       const tag = fmt === 'docx' ? 'dxv' : 'pdv';
+      const j = await post(`/api/${fmt}/verify`,
+        { doc: files[dropId], password: pw(`${tag}-pw`) });
       $(`out-${tag}-text`).textContent = j.text;
       showCarrier($(`out-${tag}-img`), j.preview);
       $(`cap-${tag}`).textContent = j.stats;

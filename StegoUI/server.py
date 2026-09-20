@@ -7,7 +7,8 @@ image) — no algorithm code is duplicated here.
 
 Run:  python StegoUI\\server.py [port]      (default port 8000)
 
-Zero new dependencies: stdlib http.server + the repo's cv2/numpy.
+Image modes need only stdlib http.server + the repo's cv2/numpy; the
+document modes additionally need pikepdf, jpeglib and cryptography.
 
 API (JSON in, JSON out; images travel as base64 PNG data URLs):
   POST /api/image/embed   {cover, secret}  -> {embed, stats}
@@ -156,52 +157,77 @@ def read_text(req):
     return text
 
 
+def read_password(req):
+    """Optional passphrase. Absent or blank means "do not encrypt"."""
+    pw = req.get('password') or None
+    if pw is not None and not isinstance(pw, str):
+        raise ValueError('password must be text')
+    return pw
+
+
+def sealed_note(password):
+    return (' · sealed with AES-256-GCM — without the password the text '
+            'cannot be read' if password else '')
+
+
 def api_docx_embed(req):
+    # No magic-byte pre-check here on purpose: the pipeline's own guard
+    # returns the same "that is not a .docx file" for non-ZIP input, and
+    # better messages for the cases that DO start with other magic — a
+    # password-protected document is an OLE container, and a pre-check
+    # would shadow that with a misleading answer.
     doc, text = read_doc(req), read_text(req)
-    if not doc.startswith(b'PK'):
-        raise ValueError('that is not a .docx file')
-    out, channel = docx_enc.embed_bytes(doc, text)
+    password = read_password(req)
+    out, channel = docx_enc.embed_bytes(doc, text, password)
     n = len(text.encode('utf-8'))
     img = docx_dec.carrier_image(out)             # None for text-only documents
     note = ('Do not re-save it from Word — compressing pictures destroys the payload.'
             if img is not None else
             'Do not retype the text or paste it as plain text — that strips the '
             'invisible characters. Editing around them is fine.')
+    if password:
+        note += ' Keep the password: there is no way to recover the text without it.'
     return {
         'doc': doc_url(out, DOCX_MIME),
         'name': 'embed.docx',
         'preview': png_data_url(img) if img is not None else None,
-        'stats': f'{n} bytes hidden in {channel} — the document reads the same',
+        'stats': f'{n} bytes hidden in {channel}{sealed_note(password)} — '
+                 f'the document reads the same',
         'note': note,
     }
 
 
 def api_docx_verify(req):
     doc = read_doc(req)
-    if not doc.startswith(b'PK'):
-        raise ValueError('that is not a .docx file')
-    channel, text = docx_dec.extract_text(doc)
+    channel, text, info = docx_dec.describe(doc, read_password(req))
     img = docx_dec.carrier_image(doc)             # None for text-only documents
     return {'text': text,
             'preview': png_data_url(img) if img is not None else None,
-            'stats': f'recovered from {channel}'}
+            'stats': f'recovered from {channel} [{info["mode"]}]'}
 
 
 def api_pdf_embed(req):
     doc, text = read_doc(req), read_text(req)
+    password = read_password(req)
     if not doc.startswith(b'%PDF'):
         raise ValueError('that is not a .pdf file')
-    out, carrier = pdf_enc.embed_bytes(doc, text)
+    out, carrier = pdf_enc.embed_bytes(doc, text, password)
     n = len(text.encode('utf-8'))
-    pixels = pdf_carrier.read_pixels(out, pdf_carrier.pick(out, 0))
+    # Preview the image the payload actually went into. pick(out, 0) would
+    # return the preferred carrier, which after a JPEG embed is not
+    # necessarily the one that was used.
+    _text, used, _info = pdf_dec.describe(out, password)
+    pixels = pdf_carrier.read_pixels(out, used)
     grew = (len(out) - len(doc)) / 1024
-    note = ' · JPEG decoded and stored losslessly' if carrier.kind == 'jpeg' else ''
+    note = ' · JPEG edited in the DCT domain (still a JPEG)' \
+        if carrier.kind == 'jpeg' else ''
     return {
         'doc': doc_url(out, 'application/pdf'),
         'name': 'embed.pdf',
         'preview': png_data_url(cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)),
-        'stats': f'{n} bytes hidden in image {carrier.w}×{carrier.h}{note} — '
-                 f'page text and layout unchanged, file {grew:+.0f} KB',
+        'stats': f'{n} bytes hidden in image {carrier.w}×{carrier.h}{note}'
+                 f'{sealed_note(password)} — page text and layout unchanged, '
+                 f'file {grew:+.0f} KB',
     }
 
 
@@ -209,11 +235,12 @@ def api_pdf_verify(req):
     doc = read_doc(req)
     if not doc.startswith(b'%PDF'):
         raise ValueError('that is not a .pdf file')
-    text, carrier = pdf_dec.extract_text(doc)
+    text, carrier, info = pdf_dec.describe(doc, read_password(req))
     pixels = pdf_carrier.read_pixels(doc, carrier)
     return {'text': text,
             'preview': png_data_url(cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)),
-            'stats': f'recovered from image {carrier.w}×{carrier.h} in the PDF'}
+            'stats': f'recovered from image {carrier.w}×{carrier.h} in the PDF '
+                     f'[{info["mode"]}]'}
 
 
 ROUTES = {
