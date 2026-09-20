@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StegoUI — LSB-2 Steganography</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  /* Tokens — see DESIGN.md */
+  :root {
+    --void: #09090B; --panel: #131316; --raised: #1A1A1F;
+    --hairline: rgba(244,244,245,0.08); --hairline-strong: rgba(244,244,245,0.16);
+    --text: #F4F4F5; --muted: #A1A1AA;
+    --jade: #2EB88A; --jade-up: #3BCB9C; --ink-on-jade: #062017;
+    --err: #F87171;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --font-ui: "Outfit", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--void); color: var(--text); min-height: 100vh;
+    font-family: var(--font-ui); font-size: 15px; line-height: 1.5;
+    padding: clamp(20px, 4vw, 44px);
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; }
+
+  /* Header — brand left, mode switcher opposing */
+  .top {
+    display: flex; justify-content: space-between; align-items: flex-end;
+    gap: 20px; flex-wrap: wrap; margin-bottom: 26px;
+  }
+  .brand h1 {
+    font-size: clamp(24px, 3vw, 30px); font-weight: 700; letter-spacing: -0.02em;
+  }
+  .brand h1 span { color: var(--jade); }
+  .brand p { color: var(--muted); font-size: 15px; margin-top: 2px; max-width: 60ch; }
+
+  .seg { display: flex; gap: 6px; flex-wrap: wrap; }
+  .seg button {
+    background: transparent; color: var(--muted); border: 1px solid var(--hairline);
+    padding: 10px 20px; min-height: 44px; border-radius: 999px; font-size: 15px;
+    font-family: var(--font-ui); font-weight: 500; cursor: pointer;
+    transition: color .2s var(--ease), border-color .2s var(--ease), background .2s var(--ease);
+  }
+  .seg button:hover { color: var(--text); border-color: var(--hairline-strong); }
+  .seg button.active {
+    background: var(--raised); border-color: var(--jade); color: var(--text);
+  }
+  .tabsrow { margin-bottom: 14px; }
+  .depth { display: flex; flex-direction: column; gap: 6px; }
+  .depth > span { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
+  .depth select {
+    appearance: none; -webkit-appearance: none; width: 100%; min-height: 46px;
+    padding: 0 40px 0 14px; color: var(--text); font-family: var(--font-ui);
+    font-size: 15px; cursor: pointer; border-radius: 12px;
+    border: 1.5px dashed var(--hairline-strong);
+    background: var(--raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23A1A1AA' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 14px center;
+    transition: border-color .2s var(--ease);
+  }
+  .depth select:hover, .depth select:focus { outline: none; border-color: var(--jade); }
+  .depth-hint {
+    font-size: 12px; color: var(--muted); font-family: var(--font-mono);
+    text-align: center;
+  }
+
+  /* Workbench — control rail + output stage */
+  .panel {
+    display: grid; grid-template-columns: 380px 1fr; gap: 14px;
+    align-items: start;
+  }
+  .hidden { display: none !important; }
+  .controls, .stage {
+    background: var(--panel); border: 1px solid var(--hairline);
+    border-radius: 16px; padding: 20px;
+  }
+  .controls { display: flex; flex-direction: column; gap: 14px; }
+  .stage { min-height: 420px; display: flex; flex-direction: column; justify-content: center; }
+
+  .drop {
+    display: block; position: relative;
+    border: 1.5px dashed var(--hairline-strong); border-radius: 12px;
+    background: var(--raised); padding: 16px; text-align: center; cursor: pointer;
+    transition: border-color .2s var(--ease);
+  }
+  .drop:hover, .drop:focus-within { border-color: var(--jade); }
+  .drop .label { display: block; font-size: 15px; font-weight: 600; }
+  .drop .hint {
+    display: block; font-size: 12px; color: var(--muted); margin-top: 3px;
+    font-family: var(--font-mono); word-break: break-all;
+  }
+  .drop img { max-width: 100%; max-height: 130px; margin-top: 10px; border-radius: 8px; }
+  .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
+  textarea {
+    width: 100%; min-height: 120px; resize: vertical; border-radius: 12px;
+    border: 1.5px dashed var(--hairline-strong); background: var(--raised);
+    color: var(--text); padding: 14px; font-size: 15px; font-family: var(--font-ui);
+    transition: border-color .2s var(--ease);
+  }
+  textarea:focus { outline: none; border-color: var(--jade); }
+  textarea::placeholder { color: var(--muted); }
+
+  .go {
+    position: relative; overflow: hidden;
+    background: var(--jade); color: var(--ink-on-jade); border: none;
+    border-radius: 12px; padding: 13px 20px; min-height: 46px; width: 100%;
+    font-family: var(--font-ui); font-size: 15px; font-weight: 700; cursor: pointer;
+    transition: background .2s var(--ease), transform .1s var(--ease);
+  }
+  .go:hover { background: var(--jade-up); }
+  .go:active { transform: translateY(1px); }
+  .go:disabled { cursor: wait; }
+  .go:disabled::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(105deg, transparent 30%, rgba(255,255,255,0.25) 50%, transparent 70%);
+    transform: translateX(-100%); animation: sweep 1.1s var(--ease) infinite;
+  }
+  @keyframes sweep { to { transform: translateX(100%); } }
+
+  button:focus-visible, .drop:focus-within, a:focus-visible {
+    outline: 2px solid var(--jade); outline-offset: 2px;
+  }
+
+  .msg { font-size: 12px; min-height: 18px; text-align: center; font-family: var(--font-mono); }
+  .msg.err { color: var(--err); }
+  .msg.ok { color: var(--jade); }
+
+  /* Output stage */
+  .result h2 {
+    font-size: 12px; color: var(--muted); font-weight: 600; letter-spacing: 0.04em;
+    text-transform: uppercase; margin-bottom: 12px;
+  }
+  .result { width: 100%; max-width: 560px; margin: 0 auto; animation: rise .45s var(--ease); }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; }
+  .pair .shot:nth-child(2) { animation: rise .45s var(--ease) .08s backwards; }
+  .shot { text-align: center; }
+  .shot img {
+    max-width: 100%; max-height: 360px; border-radius: 10px;
+    border: 1px solid var(--hairline); background: var(--raised);
+  }
+  .shot .cap { font-size: 12px; color: var(--muted); margin-top: 8px; font-family: var(--font-mono); }
+  .shot a {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 44px; padding: 0 10px; color: var(--jade); font-size: 12px;
+    font-family: var(--font-mono); text-decoration: none;
+  }
+  .shot a:hover { text-decoration: underline; }
+  .textout {
+    background: var(--raised); border: 1px solid var(--hairline); border-radius: 12px;
+    padding: 20px; font-size: 19px; font-family: var(--font-mono); text-align: center;
+    word-break: break-word; white-space: pre-wrap;
+  }
+  .subresult { margin-top: 20px; border-top: 1px solid var(--hairline); padding-top: 18px; }
+  .note { font-size: 12px; color: var(--muted); text-align: center; margin-top: 14px; }
+
+  /* Empty state — bits waiting to be written */
+  .result:not(.hidden) ~ .empty { display: none; }
+  .empty { text-align: center; padding: 30px 20px; }
+  .empty .dots {
+    width: min(240px, 70%); height: 110px; margin: 0 auto 18px; border-radius: 12px;
+    background-image: radial-gradient(var(--hairline-strong) 1.5px, transparent 1.5px);
+    background-size: 16px 16px; background-position: center;
+    animation: breathe 6s ease-in-out infinite alternate;
+  }
+  @keyframes breathe { from { opacity: 0.45; } to { opacity: 1; } }
+  .empty p { color: var(--muted); font-size: 15px; max-width: 40ch; margin: 0 auto; }
+
+  footer {
+    color: var(--muted); font-size: 12px; margin-top: 30px; text-align: center;
+    font-family: var(--font-mono);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .empty .dots, .go:disabled::after, .result, .pair .shot:nth-child(2) { animation: none; }
+  }
+
+  @media (max-width: 900px) {
+    .panel { grid-template-columns: 1fr; }
+    .stage { min-height: 0; }
+    .top { align-items: flex-start; flex-direction: column; margin-bottom: 16px; }
+    .tabsrow { margin: 2px 0 20px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>Stego<span>UI</span></h1>
+      <p>LSB steganography — hide an image or a text inside a cover image that keeps its native size.</p>
+    </div>
+    <nav class="seg" id="modes" aria-label="Payload mode">
+      <button data-mode="image" class="active" aria-pressed="true">Image in Image</button>
+      <button data-mode="text" aria-pressed="false">Text in Image</button>
+    </nav>
+  </header>
+
+  <div class="tabsrow">
+    <nav class="seg" id="tabs" aria-label="Action">
+      <button data-tab="embed" class="active" aria-pressed="true">Embed</button>
+      <button data-tab="verify" aria-pressed="false">Verify</button>
+    </nav>
+  </div>
+
+  <!-- IMAGE IN IMAGE · EMBED -->
+  <section class="panel" id="panel-image-embed">
+    <div class="controls">
+      <label class="drop" id="drop-ie-cover">
+        <span class="label">Cover image</span>
+        <span class="hint">click to upload — the image that hides the secret</span>
+        <img class="hidden" alt="cover preview">
+        <input type="file" accept="image/*">
+      </label>
+      <label class="drop" id="drop-ie-secret">
+        <span class="label">Secret image</span>
+        <span class="hint">click to upload — the image to hide</span>
+        <img class="hidden" alt="secret preview">
+        <input type="file" accept="image/*">
+      </label>
+      <label class="depth">
+        <span>Bit depth</span>
+        <select id="bits-ie">
+          <option value="2" selected>2-bit</option>
+          <option value="4">4-bit</option>
+        </select>
+      </label>
+      <button class="go" id="btn-ie">Embed</button>
+      <div class="msg" id="msg-ie"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-ie">
+        <h2>Embedded image (stego)</h2>
+        <div class="shot">
+          <img id="out-ie" alt="embedded stego image">
+          <div class="cap" id="cap-ie"></div>
+          <a id="dl-ie" download="embed.png">download embed.png</a>
+        </div>
+        <p class="note">Keep it as PNG — re-saving as JPEG destroys the hidden payload.</p>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The stego image appears here. Upload a cover and a secret, then run Embed.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- IMAGE IN IMAGE · VERIFY -->
+  <section class="panel hidden" id="panel-image-verify">
+    <div class="controls">
+      <label class="drop" id="drop-iv-embed">
+        <span class="label">Embedded image</span>
+        <span class="hint">click to upload the stego PNG produced by Embed</span>
+        <img class="hidden" alt="embedded image preview">
+        <input type="file" accept="image/*">
+      </label>
+      <label class="depth">
+        <span>Bit depth</span>
+        <select id="bits-iv">
+          <option value="2" selected>2-bit</option>
+          <option value="4">4-bit</option>
+        </select>
+      </label>
+      <p class="depth-hint">use the same depth the image was embedded with</p>
+      <button class="go" id="btn-iv">Verify</button>
+      <div class="msg" id="msg-iv"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-iv">
+        <h2>Decrypted images</h2>
+        <div class="pair">
+          <div class="shot">
+            <img id="out-iv-cover" alt="decrypted cover">
+            <div class="cap">decrypted cover</div>
+            <a id="dl-iv-cover" download="decrypt_cover.png">download</a>
+          </div>
+          <div class="shot">
+            <img id="out-iv-secret" alt="decrypted secret">
+            <div class="cap">decrypted secret</div>
+            <a id="dl-iv-secret" download="decrypt_secret.png">download</a>
+          </div>
+        </div>
+        <div class="msg ok" id="cap-iv"></div>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The decrypted cover and secret appear here after Verify.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- TEXT IN IMAGE · EMBED -->
+  <section class="panel hidden" id="panel-text-embed">
+    <div class="controls">
+      <label class="drop" id="drop-te-cover">
+        <span class="label">Cover image</span>
+        <span class="hint">click to upload — the image that hides the text</span>
+        <img class="hidden" alt="cover preview">
+        <input type="file" accept="image/*">
+      </label>
+      <textarea id="te-text" placeholder="Text to hide, e.g.  Good Afternoon"></textarea>
+      <button class="go" id="btn-te">Embed</button>
+      <div class="msg" id="msg-te"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-te">
+        <h2>Embedded image (stego)</h2>
+        <div class="shot">
+          <img id="out-te" alt="embedded stego image">
+          <div class="cap" id="cap-te"></div>
+          <a id="dl-te" download="embed.png">download embed.png</a>
+        </div>
+        <p class="note">Keep it as PNG — re-saving as JPEG destroys the hidden payload.</p>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The stego image appears here once your text is embedded.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- TEXT IN IMAGE · VERIFY -->
+  <section class="panel hidden" id="panel-text-verify">
+    <div class="controls">
+      <label class="drop" id="drop-tv-embed">
+        <span class="label">Embedded image</span>
+        <span class="hint">click to upload the stego PNG produced by Embed</span>
+        <img class="hidden" alt="embedded image preview">
+        <input type="file" accept="image/*">
+      </label>
+      <button class="go" id="btn-tv">Verify</button>
+      <div class="msg" id="msg-tv"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-tv">
+        <h2>Recovered text</h2>
+        <div class="textout" id="out-tv-text"></div>
+        <div class="subresult">
+          <h2>Decrypted cover</h2>
+          <div class="shot">
+            <img id="out-tv-cover" alt="decrypted cover">
+            <a id="dl-tv-cover" download="decrypt_cover.png">download</a>
+          </div>
+        </div>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The recovered text appears here after Verify.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>2/4-bit LSB substitution · pixel-aligned header · steganography (hiding), not encryption</footer>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  let mode = 'image', tab = 'embed';
+  const files = {};   // dropId -> data URL
+
+  function showPanel() {
+    document.querySelectorAll('.panel').forEach(p => p.classList.add('hidden'));
+    $(`panel-${mode}-${tab}`).classList.remove('hidden');
+  }
+  document.querySelectorAll('#modes button').forEach(b => b.onclick = () => {
+    mode = b.dataset.mode;
+    document.querySelectorAll('#modes button').forEach(x => {
+      x.classList.toggle('active', x === b);
+      x.setAttribute('aria-pressed', x === b);
+    });
+    showPanel();
+  });
+  document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
+    tab = b.dataset.tab;
+    document.querySelectorAll('#tabs button').forEach(x => {
+      x.classList.toggle('active', x === b);
+      x.setAttribute('aria-pressed', x === b);
+    });
+    showPanel();
+  });
+
+  const bitsOf = id => +$(id).value;
+
+  document.querySelectorAll('.drop').forEach(drop => {
+    const input = drop.querySelector('input');
+    input.onchange = () => {
+      const f = input.files[0];
+      if (!f) return;
+      const fr = new FileReader();
+      fr.onload = () => {
+        files[drop.id] = fr.result;
+        const img = drop.querySelector('img');
+        img.src = fr.result;
+        img.classList.remove('hidden');
+        drop.querySelector('.hint').textContent = f.name;
+      };
+      fr.readAsDataURL(f);
+    };
+  });
+
+  async function post(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    return j;
+  }
+
+  function run(btnId, msgId, resId, task) {
+    const btn = $(btnId), msg = $(msgId);
+    btn.onclick = async () => {
+      msg.className = 'msg'; msg.textContent = '';
+      $(resId).classList.add('hidden');
+      btn.disabled = true; const label = btn.textContent; btn.textContent = 'Working…';
+      try {
+        await task();
+        $(resId).classList.remove('hidden');
+        msg.className = 'msg ok'; msg.textContent = 'Done.';
+      } catch (e) {
+        msg.className = 'msg err'; msg.textContent = e.message;
+      } finally {
+        btn.disabled = false; btn.textContent = label;
+      }
+    };
+  }
+
+  run('btn-ie', 'msg-ie', 'res-ie', async () => {
+    if (!files['drop-ie-cover'] || !files['drop-ie-secret'])
+      throw new Error('upload both the cover image and the secret image first');
+    const j = await post('/api/image/embed',
+      { cover: files['drop-ie-cover'], secret: files['drop-ie-secret'], bits: bitsOf('bits-ie') });
+    $('out-ie').src = j.embed; $('dl-ie').href = j.embed; $('cap-ie').textContent = j.stats;
+  });
+
+  run('btn-iv', 'msg-iv', 'res-iv', async () => {
+    if (!files['drop-iv-embed']) throw new Error('upload the embedded image first');
+    const j = await post('/api/image/verify',
+      { embed: files['drop-iv-embed'], bits: bitsOf('bits-iv') });
+    $('out-iv-cover').src = j.cover; $('dl-iv-cover').href = j.cover;
+    $('out-iv-secret').src = j.secret; $('dl-iv-secret').href = j.secret;
+    $('cap-iv').textContent = j.stats;
+  });
+
+  run('btn-te', 'msg-te', 'res-te', async () => {
+    if (!files['drop-te-cover']) throw new Error('upload the cover image first');
+    const text = $('te-text').value;
+    if (!text) throw new Error('enter some text to embed');
+    const j = await post('/api/text/embed', { cover: files['drop-te-cover'], text });
+    $('out-te').src = j.embed; $('dl-te').href = j.embed; $('cap-te').textContent = j.stats;
+  });
+
+  run('btn-tv', 'msg-tv', 'res-tv', async () => {
+    if (!files['drop-tv-embed']) throw new Error('upload the embedded image first');
+    const j = await post('/api/text/verify', { embed: files['drop-tv-embed'] });
+    $('out-tv-text').textContent = j.text;
+    $('out-tv-cover').src = j.cover; $('dl-tv-cover').href = j.cover;
+  });
+</script>
+</body>
+</html>
