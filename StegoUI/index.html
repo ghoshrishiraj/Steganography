@@ -50,9 +50,12 @@
     background: var(--raised); border-color: var(--jade); color: var(--text);
   }
   .tabsrow { margin-bottom: 14px; }
-  .depth { display: flex; flex-direction: column; gap: 6px; }
-  .depth > span { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
-  .depth select {
+  .depth, .mode { display: flex; flex-direction: column; gap: 6px; }
+  .mode { min-width: 250px; }
+  .depth > span, .mode > span {
+    font-size: 12px; color: var(--muted); font-family: var(--font-mono);
+  }
+  .depth select, .mode select {
     appearance: none; -webkit-appearance: none; width: 100%; min-height: 46px;
     padding: 0 40px 0 14px; color: var(--text); font-family: var(--font-ui);
     font-size: 15px; cursor: pointer; border-radius: 12px;
@@ -60,7 +63,8 @@
     background: var(--raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23A1A1AA' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 14px center;
     transition: border-color .2s var(--ease);
   }
-  .depth select:hover, .depth select:focus { outline: none; border-color: var(--jade); }
+  .depth select:hover, .depth select:focus,
+  .mode select:hover, .mode select:focus { outline: none; border-color: var(--jade); }
   .depth-hint {
     font-size: 12px; color: var(--muted); font-family: var(--font-mono);
     text-align: center;
@@ -154,6 +158,28 @@
     padding: 20px; font-size: 19px; font-family: var(--font-mono); text-align: center;
     word-break: break-word; white-space: pre-wrap;
   }
+  /* Document result card — typographic tag, no glyph icons */
+  .docout {
+    display: flex; align-items: center; gap: 14px; text-align: left;
+    background: var(--raised); border: 1px solid var(--hairline);
+    border-radius: 12px; padding: 14px 16px;
+  }
+  .docout .tag {
+    font-family: var(--font-mono); font-size: 11px; letter-spacing: .06em;
+    color: var(--muted); border: 1px solid var(--hairline-strong);
+    border-radius: 6px; padding: 6px 9px;
+  }
+  .docout .meta { flex: 1; min-width: 0; }
+  .docout .fname { font-size: 14px; font-weight: 600; }
+  .docout .fsize { font-size: 12px; color: var(--muted); font-family: var(--font-mono); }
+  .docout a {
+    display: inline-flex; align-items: center; min-height: 44px; padding: 0 10px;
+    color: var(--jade); font-family: var(--font-mono); font-size: 12.5px;
+    text-decoration: none;
+  }
+  .docout a:hover { text-decoration: underline; }
+  .carrier { margin-top: 16px; }
+
   .subresult { margin-top: 20px; border-top: 1px solid var(--hairline); padding-top: 18px; }
   .note { font-size: 12px; color: var(--muted); text-align: center; margin-top: 14px; }
 
@@ -193,10 +219,15 @@
       <h1>Stego<span>UI</span></h1>
       <p>LSB steganography — hide an image or a text inside a cover image that keeps its native size.</p>
     </div>
-    <nav class="seg" id="modes" aria-label="Payload mode">
-      <button data-mode="image" class="active" aria-pressed="true">Image in Image</button>
-      <button data-mode="text" aria-pressed="false">Text in Image</button>
-    </nav>
+    <label class="mode">
+      <span>Mode</span>
+      <select id="modes">
+        <option value="image" selected>Image in Image</option>
+        <option value="text">Text in Image</option>
+        <option value="docx">Text in Word (.docx)</option>
+        <option value="pdf">Text in PDF</option>
+      </select>
+    </label>
   </header>
 
   <div class="tabsrow">
@@ -353,6 +384,136 @@
     </div>
   </section>
 
+  <!-- TEXT IN DOCX · EMBED -->
+  <section class="panel hidden" id="panel-docx-embed">
+    <div class="controls">
+      <label class="drop" id="drop-dxe-doc">
+        <span class="label">Word document</span>
+        <span class="hint">click to upload a .docx that contains a picture</span>
+        <img class="hidden" alt="document preview">
+        <input type="file" accept=".docx">
+      </label>
+      <textarea id="dxe-text" placeholder="Text to hide, e.g.  Good Afternoon"></textarea>
+      <button class="go" id="btn-dxe">Embed</button>
+      <div class="msg" id="msg-dxe"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-dxe">
+        <h2>Embedded document</h2>
+        <div class="docout">
+          <span class="tag">DOCX</span>
+          <div class="meta">
+            <div class="fname">embed.docx</div>
+            <div class="fsize" id="size-dxe"></div>
+          </div>
+          <a id="dl-dxe" download="embed.docx">download</a>
+        </div>
+        <div class="shot carrier">
+          <img id="out-dxe" alt="carrier picture inside the document">
+          <div class="cap" id="cap-dxe"></div>
+        </div>
+        <p class="note" id="note-dxe">Do not re-save it from Word — compressing pictures destroys the payload.</p>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The document with your hidden text appears here, ready to download.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- TEXT IN DOCX · VERIFY -->
+  <section class="panel hidden" id="panel-docx-verify">
+    <div class="controls">
+      <label class="drop" id="drop-dxv-doc">
+        <span class="label">Embedded document</span>
+        <span class="hint">click to upload the .docx produced by Embed</span>
+        <img class="hidden" alt="document preview">
+        <input type="file" accept=".docx">
+      </label>
+      <button class="go" id="btn-dxv">Verify</button>
+      <div class="msg" id="msg-dxv"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-dxv">
+        <h2>Recovered text</h2>
+        <div class="textout" id="out-dxv-text"></div>
+        <div class="shot carrier">
+          <img id="out-dxv-img" alt="carrier picture inside the document">
+          <div class="cap" id="cap-dxv"></div>
+        </div>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The text hidden inside the document appears here after Verify.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- TEXT IN PDF · EMBED -->
+  <section class="panel hidden" id="panel-pdf-embed">
+    <div class="controls">
+      <label class="drop" id="drop-pde-doc">
+        <span class="label">PDF document</span>
+        <span class="hint">click to upload a .pdf with a lossless picture</span>
+        <img class="hidden" alt="document preview">
+        <input type="file" accept=".pdf">
+      </label>
+      <textarea id="pde-text" placeholder="Text to hide, e.g.  Good Afternoon"></textarea>
+      <button class="go" id="btn-pde">Embed</button>
+      <div class="msg" id="msg-pde"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-pde">
+        <h2>Embedded document</h2>
+        <div class="docout">
+          <span class="tag">PDF</span>
+          <div class="meta">
+            <div class="fname">embed.pdf</div>
+            <div class="fsize" id="size-pde"></div>
+          </div>
+          <a id="dl-pde" download="embed.pdf">download</a>
+        </div>
+        <div class="shot carrier">
+          <img id="out-pde" alt="carrier picture inside the document">
+          <div class="cap" id="cap-pde"></div>
+        </div>
+        <p class="note" id="note-pde">Keep it as-is — optimizing or re-printing the PDF destroys the payload.</p>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The PDF with your hidden text appears here, ready to download.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- TEXT IN PDF · VERIFY -->
+  <section class="panel hidden" id="panel-pdf-verify">
+    <div class="controls">
+      <label class="drop" id="drop-pdv-doc">
+        <span class="label">Embedded PDF</span>
+        <span class="hint">click to upload the .pdf produced by Embed</span>
+        <img class="hidden" alt="document preview">
+        <input type="file" accept=".pdf">
+      </label>
+      <button class="go" id="btn-pdv">Verify</button>
+      <div class="msg" id="msg-pdv"></div>
+    </div>
+    <div class="stage">
+      <div class="result hidden" id="res-pdv">
+        <h2>Recovered text</h2>
+        <div class="textout" id="out-pdv-text"></div>
+        <div class="shot carrier">
+          <img id="out-pdv-img" alt="carrier picture inside the document">
+          <div class="cap" id="cap-pdv"></div>
+        </div>
+      </div>
+      <div class="empty">
+        <div class="dots" aria-hidden="true"></div>
+        <p>The text hidden inside the PDF appears here after Verify.</p>
+      </div>
+    </div>
+  </section>
+
   <footer>2/4-bit LSB substitution · pixel-aligned header · steganography (hiding), not encryption</footer>
 </div>
 
@@ -365,14 +526,7 @@
     document.querySelectorAll('.panel').forEach(p => p.classList.add('hidden'));
     $(`panel-${mode}-${tab}`).classList.remove('hidden');
   }
-  document.querySelectorAll('#modes button').forEach(b => b.onclick = () => {
-    mode = b.dataset.mode;
-    document.querySelectorAll('#modes button').forEach(x => {
-      x.classList.toggle('active', x === b);
-      x.setAttribute('aria-pressed', x === b);
-    });
-    showPanel();
-  });
+  $('modes').onchange = () => { mode = $('modes').value; showPanel(); };
   document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
     tab = b.dataset.tab;
     document.querySelectorAll('#tabs button').forEach(x => {
@@ -393,9 +547,15 @@
       fr.onload = () => {
         files[drop.id] = fr.result;
         const img = drop.querySelector('img');
-        img.src = fr.result;
-        img.classList.remove('hidden');
-        drop.querySelector('.hint').textContent = f.name;
+        if (f.type.startsWith('image/')) {      // documents have no thumbnail
+          img.src = fr.result;
+          img.classList.remove('hidden');
+        } else {
+          img.removeAttribute('src');
+          img.classList.add('hidden');
+        }
+        drop.querySelector('.hint').textContent =
+          f.name + (f.size ? `  ·  ${(f.size / 1024).toFixed(0)} KB` : '');
       };
       fr.readAsDataURL(f);
     };
@@ -461,6 +621,45 @@
     $('out-tv-text').textContent = j.text;
     $('out-tv-cover').src = j.cover; $('dl-tv-cover').href = j.cover;
   });
+
+  // Documents: .docx and .pdf behave identically — upload, type, embed / verify.
+  const kb = dataUrl => `${Math.round(atob(dataUrl.split(',')[1]).length / 1024)} KB`;
+
+  function showCarrier(img, src) {
+    if (src) { img.src = src; img.classList.remove('hidden'); }
+    else { img.removeAttribute('src'); img.classList.add('hidden'); }
+  }
+
+  function docEmbed(fmt, dropId, textId, btn, msg, res) {
+    run(btn, msg, res, async () => {
+      if (!files[dropId]) throw new Error(`upload the ${fmt.toUpperCase()} file first`);
+      const text = $(textId).value;
+      if (!text) throw new Error('enter some text to embed');
+      const j = await post(`/api/${fmt}/embed`, { doc: files[dropId], text });
+      const tag = fmt === 'docx' ? 'dxe' : 'pde';
+      $(`dl-${tag}`).href = j.doc;
+      $(`size-${tag}`).textContent = kb(j.doc);
+      showCarrier($(`out-${tag}`), j.preview);   // text-only docs have no picture
+      $(`cap-${tag}`).textContent = j.stats;
+      if (j.note) $(`note-${tag}`).textContent = j.note;
+    });
+  }
+
+  function docVerify(fmt, dropId, btn, msg, res) {
+    run(btn, msg, res, async () => {
+      if (!files[dropId]) throw new Error(`upload the ${fmt.toUpperCase()} file first`);
+      const j = await post(`/api/${fmt}/verify`, { doc: files[dropId] });
+      const tag = fmt === 'docx' ? 'dxv' : 'pdv';
+      $(`out-${tag}-text`).textContent = j.text;
+      showCarrier($(`out-${tag}-img`), j.preview);
+      $(`cap-${tag}`).textContent = j.stats;
+    });
+  }
+
+  docEmbed('docx', 'drop-dxe-doc', 'dxe-text', 'btn-dxe', 'msg-dxe', 'res-dxe');
+  docVerify('docx', 'drop-dxv-doc', 'btn-dxv', 'msg-dxv', 'res-dxv');
+  docEmbed('pdf', 'drop-pde-doc', 'pde-text', 'btn-pde', 'msg-pde', 'res-pde');
+  docVerify('pdf', 'drop-pdv-doc', 'btn-pdv', 'msg-pdv', 'res-pdv');
 </script>
 </body>
 </html>
