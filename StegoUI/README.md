@@ -1,10 +1,18 @@
 # StegoUI — localhost web UI for LSB-2 steganography
 
-Single-page web app for both pipelines:
+Single-page web app. Pick a mode from the dropdown, then Embed or Verify:
 
 - **Image in Image** — `testing/LSB2_image` (secret image serialized into the
-  cover's 2 LSBs; cover keeps its native size; oversized secrets rejected)
+  cover's 2 or 4 LSBs; cover keeps its native size; oversized secrets rejected)
 - **Text in Image** — `testing/LSB2_text` (UTF-8 text, lossless recovery)
+- **Text in Word (.docx)** — `testing/LSB2_docx` (hidden in a picture if the
+  document has one, otherwise as invisible characters in the text itself;
+  every other part left byte-identical)
+- **Text in PDF** — `testing/LSB2_pdf` (text hidden in the PDF's carrier
+  image, replaced in place; page text, layout and all other objects preserved)
+
+The two document modes work identically: upload the file, type the text,
+Embed → download; upload it back, Verify → the text comes out byte-exact.
 
 The server imports the `encrypt` / `decrypt` functions straight from those
 folders — no algorithm code is duplicated here. Zero new dependencies
@@ -44,6 +52,10 @@ JSON in/out; images travel as base64 PNG data URLs.
 | `POST /api/image/verify` | `{embed, bits?}` | `{cover, secret, stats}` |
 | `POST /api/text/embed` | `{cover, text}` | `{embed, stats}` |
 | `POST /api/text/verify` | `{embed}` | `{text, cover}` |
+| `POST /api/docx/embed` | `{doc, text}` | `{doc, name, preview, stats}` |
+| `POST /api/docx/verify` | `{doc}` | `{text, preview, stats}` |
+| `POST /api/pdf/embed` | `{doc, text}` | `{doc, name, preview, stats}` |
+| `POST /api/pdf/verify` | `{doc}` | `{text, preview, stats}` |
 
 `bits` (image endpoints only) selects the LSB depth: `2` (default — better
 hiding) or `4` (better recovery). Verify must use the same depth the image
@@ -55,7 +67,21 @@ Honest limits (same as the pipelines):
 
 - This hides data, it does not encrypt it — anyone who knows the layout can
   read it back.
-- The layout has no magic marker, so Verify on an image that never went
-  through Embed usually errors ("invalid header") but can occasionally
-  return garbage instead — an inherent limit of the current header format
-  (a future format revision could add an authentication marker).
+- The layout has no magic marker, so Verify on a file that never went
+  through Embed is detected heuristically: an implausible length or
+  non-text bytes are rejected ("no hidden text found"), but a lucky
+  carrier could still yield a short run of junk. A format revision with
+  an authentication marker would close this properly — at the cost of
+  invalidating files embedded with the current format.
+- **Word** works with or without pictures: a PNG carries the payload in
+  its pixels; a text-only document carries it as invisible characters in
+  the text (capacity ≈ one byte per eight visible characters). Retyping
+  or pasting the text as plain text strips those characters.
+- **PDF** needs an 8-bit RGB image, and JPEG images are fine — they are
+  decoded and stored losslessly (visually identical; the smallest
+  suitable image is chosen so the file barely grows). Encrypted PDFs,
+  cross-reference/object streams, and CMYK/greyscale images are rejected
+  with a clear message. A PDF with no image at all cannot be used.
+- Re-saving the document from Word, or running a PDF through an
+  optimizer/print-to-PDF, recompresses the picture and destroys the
+  payload.

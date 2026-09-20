@@ -46,6 +46,14 @@ img_enc = _load('lsb2_image_enc', 'testing', 'LSB2_image', 'encryption.py')
 img_dec = _load('lsb2_image_dec', 'testing', 'LSB2_image', 'decryption.py')
 txt_enc = _load('lsb2_text_enc', 'testing', 'LSB2_text', 'encryption.py')
 txt_dec = _load('lsb2_text_dec', 'testing', 'LSB2_text', 'decryption.py')
+docx_enc = _load('lsb2_docx_enc', 'testing', 'LSB2_docx', 'encryption.py')
+docx_dec = _load('lsb2_docx_dec', 'testing', 'LSB2_docx', 'decryption.py')
+pdf_enc = _load('lsb2_pdf_enc', 'testing', 'LSB2_pdf', 'encryption.py')
+pdf_dec = _load('lsb2_pdf_dec', 'testing', 'LSB2_pdf', 'decryption.py')
+pdf_carrier = _load('lsb2_pdf_carrier', 'testing', 'LSB2_pdf', 'pdfcarrier.py')
+
+DOCX_MIME = ('application/vnd.openxmlformats-officedocument'
+             '.wordprocessingml.document')
 
 
 def read_image(data_url, what):
@@ -61,7 +69,8 @@ def read_image(data_url, what):
 
 
 def png_data_url(img):
-    ok, buf = cv2.imencode('.png', img)
+    # Level 9: imencode's default produces a far larger PNG than the source
+    ok, buf = cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 9])
     if not ok:
         raise ValueError('could not encode the result as PNG')
     return 'data:image/png;base64,' + base64.b64encode(buf.tobytes()).decode('ascii')
@@ -123,11 +132,99 @@ def api_text_verify(req):
     return {'text': text, 'cover': png_data_url(cover)}
 
 
+def read_doc(req):
+    """Decode the uploaded document (base64 data URL) to raw bytes."""
+    data_url = req.get('doc', '')
+    try:
+        b64 = data_url.split(',', 1)[1] if ',' in data_url else data_url
+        data = base64.b64decode(b64)
+    except Exception:
+        raise ValueError('could not read the uploaded document')
+    if not data:
+        raise ValueError('upload a document first')
+    return data
+
+
+def doc_url(data, mime):
+    return f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
+
+
+def read_text(req):
+    text = req.get('text', '')
+    if not text:
+        raise ValueError('enter some text to embed')
+    return text
+
+
+def api_docx_embed(req):
+    doc, text = read_doc(req), read_text(req)
+    if not doc.startswith(b'PK'):
+        raise ValueError('that is not a .docx file')
+    out, channel = docx_enc.embed_bytes(doc, text)
+    n = len(text.encode('utf-8'))
+    img = docx_dec.carrier_image(out)             # None for text-only documents
+    note = ('Do not re-save it from Word — compressing pictures destroys the payload.'
+            if img is not None else
+            'Do not retype the text or paste it as plain text — that strips the '
+            'invisible characters. Editing around them is fine.')
+    return {
+        'doc': doc_url(out, DOCX_MIME),
+        'name': 'embed.docx',
+        'preview': png_data_url(img) if img is not None else None,
+        'stats': f'{n} bytes hidden in {channel} — the document reads the same',
+        'note': note,
+    }
+
+
+def api_docx_verify(req):
+    doc = read_doc(req)
+    if not doc.startswith(b'PK'):
+        raise ValueError('that is not a .docx file')
+    channel, text = docx_dec.extract_text(doc)
+    img = docx_dec.carrier_image(doc)             # None for text-only documents
+    return {'text': text,
+            'preview': png_data_url(img) if img is not None else None,
+            'stats': f'recovered from {channel}'}
+
+
+def api_pdf_embed(req):
+    doc, text = read_doc(req), read_text(req)
+    if not doc.startswith(b'%PDF'):
+        raise ValueError('that is not a .pdf file')
+    out, carrier = pdf_enc.embed_bytes(doc, text)
+    n = len(text.encode('utf-8'))
+    pixels = pdf_carrier.read_pixels(out, pdf_carrier.pick(out, 0))
+    grew = (len(out) - len(doc)) / 1024
+    note = ' · JPEG decoded and stored losslessly' if carrier.kind == 'jpeg' else ''
+    return {
+        'doc': doc_url(out, 'application/pdf'),
+        'name': 'embed.pdf',
+        'preview': png_data_url(cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)),
+        'stats': f'{n} bytes hidden in image {carrier.w}×{carrier.h}{note} — '
+                 f'page text and layout unchanged, file {grew:+.0f} KB',
+    }
+
+
+def api_pdf_verify(req):
+    doc = read_doc(req)
+    if not doc.startswith(b'%PDF'):
+        raise ValueError('that is not a .pdf file')
+    text, carrier = pdf_dec.extract_text(doc)
+    pixels = pdf_carrier.read_pixels(doc, carrier)
+    return {'text': text,
+            'preview': png_data_url(cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)),
+            'stats': f'recovered from image {carrier.w}×{carrier.h} in the PDF'}
+
+
 ROUTES = {
     '/api/image/embed': api_image_embed,
     '/api/image/verify': api_image_verify,
     '/api/text/embed': api_text_embed,
     '/api/text/verify': api_text_verify,
+    '/api/docx/embed': api_docx_embed,
+    '/api/docx/verify': api_docx_verify,
+    '/api/pdf/embed': api_pdf_embed,
+    '/api/pdf/verify': api_pdf_verify,
 }
 
 
