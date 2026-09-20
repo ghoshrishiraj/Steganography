@@ -21,7 +21,9 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 TESTING = os.path.join(ROOT, 'testing')
-for _p in (TESTING, HERE):
+# LSB2_pdf as well: render_check.py lives beside the pipeline it verifies,
+# and the API tests use it to prove an added carrier leaves pages untouched.
+for _p in (TESTING, os.path.join(TESTING, 'LSB2_pdf'), HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -315,6 +317,64 @@ def run(s):
     s.check('a damaged payload is a clean 400, not a wrong answer',
             corrupt_docx)
 
+    # --------------------------------------------------- added PDF carrier
+    s.section('PDF with nowhere to hide: a carrier is added, and said so')
+
+    text_only_pdf = F.pdf([])
+    tiny_image_pdf = F.pdf([F.flate_image(32, 24)])
+
+    def added_carrier(label, doc, text, password=None):
+        """Embed, then assert the round trip AND that the user was warned."""
+        def go():
+            body = {'doc': url(doc), 'text': text}
+            if password:
+                body['password'] = password
+            st, j = post('/api/pdf/embed', body)
+            if st != 200:
+                return False, f'{st} "{j.get("error", "")[:60]}"'
+            if not j.get('added_carrier'):
+                return False, f'did not flag an added carrier: {j["stats"][:60]}'
+            note = j.get('note', '')
+            # The warning has to name both costs, not just mention one.
+            warned = ('never drawn' in note
+                      and ('rebuilds' in note or 'optimize' in note)
+                      and 'inspects the file structure' in note)
+            if not warned:
+                return False, f'warning incomplete: "{note[:70]}"'
+            v_body = {'doc': j['doc']}
+            if password:
+                v_body['password'] = password
+            st2, v = post('/api/pdf/verify', v_body)
+            ok = (st2 == 200 and v['text'] == text
+                  and 'carrier image' in v['stats'])
+            return ok, j['stats'][:74]
+        s.check(label, go)
+
+    added_carrier('pdf: a text-only document gets a carrier', text_only_pdf, ASCII)
+    added_carrier('pdf: a document whose image is too small gets one too',
+                  tiny_image_pdf, 'x' * 5000)
+    added_carrier('pdf: an encrypted payload gets one as well',
+                  text_only_pdf, UNICODE, PW)
+
+    def real_image_is_not_flagged():
+        """A document that had room must NOT claim a carrier was added."""
+        st, j = post('/api/pdf/embed', {'doc': url(pdf_flate), 'text': ASCII})
+        return (st == 200 and not j.get('added_carrier')
+                and 'never drawn' not in j.get('note', '')), \
+            f'flag {j.get("added_carrier")!r}, note "{j.get("note", "")[:46]}"'
+    s.check('pdf: using a real image is not flagged as an added carrier',
+            real_image_is_not_flagged)
+
+    def carrier_does_not_change_the_page():
+        """The whole claim, checked over the API rather than in-process."""
+        import render_check as R
+        if not all(R.available().values()):
+            return True, 'renderer unavailable — skipped'
+        st, j = post('/api/pdf/embed', {'doc': url(text_only_pdf), 'text': UNICODE})
+        return R.renders_identically(text_only_pdf, raw(j['doc']))
+    s.check('pdf: the added carrier leaves every page pixel-identical',
+            carrier_does_not_change_the_page)
+
     # -------------------------------------------------------- rejections
     s.section('clean rejections (400 with a message, never 500)')
 
@@ -346,11 +406,9 @@ def run(s):
         ('pdf: digitally signed', '/api/pdf/embed',
          {'doc': url(F.pdf([F.flate_image(100, 80)], signed=True)),
           'text': ASCII}, 'signed'),
-        ('pdf: no usable image', '/api/pdf/embed',
-         {'doc': url(F.pdf([])), 'text': ASCII}, 'no usable image'),
-        ('pdf: over capacity', '/api/pdf/embed',
-         {'doc': url(F.pdf([F.flate_image(32, 24)])), 'text': 'x' * 5000},
-         'too long'),
+        # "no usable image" and "over capacity" are no longer rejections:
+        # the pipeline adds a carrier image instead. They are covered as
+        # successes in the "added carrier" section below.
         ('pdf: empty text', '/api/pdf/embed',
          {'doc': url(pdf_flate), 'text': ''}, 'enter some text'),
         ('pdf: clean file has no payload', '/api/pdf/verify',

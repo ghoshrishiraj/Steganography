@@ -219,15 +219,40 @@ def api_pdf_embed(req):
     _text, used, _info = pdf_dec.describe(out, password)
     pixels = pdf_carrier.read_pixels(out, used)
     grew = (len(out) - len(doc)) / 1024
-    note = ' · JPEG edited in the DCT domain (still a JPEG)' \
-        if carrier.kind == 'jpeg' else ''
+
+    if carrier.synthetic:
+        # This PDF had nowhere to put the payload, so the pipeline added a
+        # carrier. That is a materially different deal from editing a
+        # picture the document already had, and the user has to be told:
+        # nothing on the page changes, but the payload is easy to strip
+        # and the carrier is easy to spot.
+        where = (f'an added {carrier.w}×{carrier.h} carrier image that is '
+                 f'never drawn')
+        note = ('This PDF had no picture with room, so a carrier image was '
+                'added. It is never drawn — every page looks exactly as it '
+                'did. Two costs: anything that rebuilds the PDF (print-to-'
+                'PDF, converters, some "optimize" and redaction tools) takes '
+                'the payload with it, and the carrier is plainly visible to '
+                'anyone who inspects the file structure. It hides the text '
+                'from a reader, not from an inspector.')
+    else:
+        kind = (' · JPEG edited in the DCT domain (still a JPEG)'
+                if carrier.kind == 'jpeg' else '')
+        where = f'image {carrier.w}×{carrier.h}{kind}'
+        note = ('Keep it as-is — optimizing or re-printing the PDF '
+                'recompresses the picture and destroys the payload.')
+    if password:
+        note += (' Keep the password: there is no way to recover the text '
+                 'without it.')
+
     return {
         'doc': doc_url(out, 'application/pdf'),
         'name': 'embed.pdf',
         'preview': png_data_url(cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)),
-        'stats': f'{n} bytes hidden in image {carrier.w}×{carrier.h}{note}'
-                 f'{sealed_note(password)} — page text and layout unchanged, '
-                 f'file {grew:+.0f} KB',
+        'stats': f'{n} bytes hidden in {where}{sealed_note(password)} — '
+                 f'page text and layout unchanged, file {grew:+.0f} KB',
+        'note': note,
+        'added_carrier': bool(carrier.synthetic),
     }
 
 
@@ -239,8 +264,7 @@ def api_pdf_verify(req):
     pixels = pdf_carrier.read_pixels(doc, carrier)
     return {'text': text,
             'preview': png_data_url(cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR)),
-            'stats': f'recovered from image {carrier.w}×{carrier.h} in the PDF '
-                     f'[{info["mode"]}]'}
+            'stats': f'recovered from {carrier.channel} [{info["mode"]}]'}
 
 
 ROUTES = {
