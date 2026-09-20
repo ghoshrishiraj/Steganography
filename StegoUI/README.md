@@ -5,18 +5,23 @@ Single-page web app. Pick a mode from the dropdown, then Embed or Verify:
 - **Image in Image** — `testing/LSB2_image` (secret image serialized into the
   cover's 2 or 4 LSBs; cover keeps its native size; oversized secrets rejected)
 - **Text in Image** — `testing/LSB2_text` (UTF-8 text, lossless recovery)
-- **Text in Word (.docx)** — `testing/LSB2_docx` (hidden in a picture if the
-  document has one, otherwise as invisible characters in the text itself;
-  every other part left byte-identical)
+- **Text in Word (.docx)** — `testing/LSB2_docx` (hidden in the smallest
+  picture with enough capacity, otherwise as invisible characters in the
+  text itself; every other part left byte-identical)
 - **Text in PDF** — `testing/LSB2_pdf` (text hidden in the PDF's carrier
-  image, replaced in place; page text, layout and all other objects preserved)
+  image, replaced in place; page text, layout and every other object
+  preserved in content — the file is rewritten by qpdf, so byte offsets
+  and object numbers change)
 
 The two document modes work identically: upload the file, type the text,
 Embed → download; upload it back, Verify → the text comes out byte-exact.
+Both take an optional password.
 
 The server imports the `encrypt` / `decrypt` functions straight from those
-folders — no algorithm code is duplicated here. Zero new dependencies
-(stdlib `http.server` + the repo's existing cv2/numpy).
+folders — no algorithm code is duplicated here. It needs the repo's
+existing cv2/numpy plus `pikepdf`, `jpeglib` and `cryptography` for the
+document modes (`pip install pikepdf jpeglib cryptography`); the two
+image modes run on stdlib `http.server` and cv2/numpy alone.
 
 ## Run
 
@@ -52,36 +57,84 @@ JSON in/out; images travel as base64 PNG data URLs.
 | `POST /api/image/verify` | `{embed, bits?}` | `{cover, secret, stats}` |
 | `POST /api/text/embed` | `{cover, text}` | `{embed, stats}` |
 | `POST /api/text/verify` | `{embed}` | `{text, cover}` |
-| `POST /api/docx/embed` | `{doc, text}` | `{doc, name, preview, stats}` |
-| `POST /api/docx/verify` | `{doc}` | `{text, preview, stats}` |
-| `POST /api/pdf/embed` | `{doc, text}` | `{doc, name, preview, stats}` |
-| `POST /api/pdf/verify` | `{doc}` | `{text, preview, stats}` |
+| `POST /api/docx/embed` | `{doc, text, password?}` | `{doc, name, preview, stats, note}` |
+| `POST /api/docx/verify` | `{doc, password?}` | `{text, preview, stats}` |
+| `POST /api/pdf/embed` | `{doc, text, password?}` | `{doc, name, preview, stats}` |
+| `POST /api/pdf/verify` | `{doc, password?}` | `{text, preview, stats}` |
 
 `bits` (image endpoints only) selects the LSB depth: `2` (default — better
 hiding) or `4` (better recovery). Verify must use the same depth the image
 was embedded with; the UI exposes this as the 2-bit / 4-bit selector.
 
+`password` (document endpoints only) is optional. Supplied and non-empty,
+the payload is sealed with AES-256-GCM before it is hidden; absent or
+empty means hide without encrypting. An empty string is treated as
+absent, so a blank box in the UI does the obvious thing.
+
 Errors: HTTP 400/500 with `{error: message}`.
+
+## Encryption
+
+Steganography hides that a message exists; it does nothing to stop
+whoever finds it from reading it. The Word and PDF modes have an optional
+**Password** field that closes that gap: the text is encrypted with
+AES-256-GCM (key derived from the password with scrypt) before it goes
+into the carrier. Format details are in
+[`../testing/common/README.md`](../testing/common/README.md).
+
+It costs 44 bytes of capacity, and the three failure modes stay distinct
+so a bad outcome is diagnosable:
+
+| what you see | what it means |
+|---|---|
+| "payload failed its checksum" | the file was modified after embedding |
+| "wrong password" | the file is intact, the password is not |
+| "this payload is encrypted — supply the password" | you left the box blank |
+
+There is no recovery without the password. Encryption does not hide that
+a payload is present, and the ciphertext length still leaks the message
+length.
+
+## Tests
+
+```
+python StegoUI\run_tests.py
+```
+
+49 integration checks over real HTTP against a live server: every mode
+round-trips, encrypted and plaintext payloads, wrong/missing passwords,
+legacy pre-envelope payloads, corruption, and every rejection path
+returning a readable 400 rather than a 500.
 
 Honest limits (same as the pipelines):
 
-- This hides data, it does not encrypt it — anyone who knows the layout can
-  read it back.
-- The layout has no magic marker, so Verify on a file that never went
-  through Embed is detected heuristically: an implausible length or
-  non-text bytes are rejected ("no hidden text found"), but a lucky
-  carrier could still yield a short run of junk. A format revision with
-  an authentication marker would close this properly — at the cost of
-  invalidating files embedded with the current format.
-- **Word** works with or without pictures: a PNG carries the payload in
-  its pixels; a text-only document carries it as invisible characters in
-  the text (capacity ≈ one byte per eight visible characters). Retyping
-  or pasting the text as plain text strips those characters.
-- **PDF** needs an 8-bit RGB image, and JPEG images are fine — they are
-  decoded and stored losslessly (visually identical; the smallest
-  suitable image is chosen so the file barely grows). Encrypted PDFs,
-  cross-reference/object streams, and CMYK/greyscale images are rejected
-  with a clear message. A PDF with no image at all cannot be used.
+- Hiding is not encrypting. Without a password, anyone who knows the
+  layout reads the text straight back. With one, the text is protected —
+  but the fact that a payload exists is still visible and its length
+  still leaks. Both channels are detectable by standard steganalysis.
+  This hides from a reader, not from an analyst.
+- **Word** works when its text or images provide sufficient capacity: a
+  suitable PNG with room carries the payload in the least significant
+  bits of the smallest fitting picture; otherwise it goes into the text
+  as invisible characters, if text capacity allows (≈ one byte per eight
+  visible characters). Retyping the text or pasting it as plain text
+  strips those characters.
+- **PDF** needs an 8-bit RGB image. Lossless images take the payload in
+  their samples; JPEGs are edited in the DCT domain and stay JPEGs.
+  Cross-reference and object streams, indirect lengths, and multiple
+  images are handled. Signed documents, encrypted PDFs, and
+  CMYK/greyscale images are rejected with a clear message. **A PDF with
+  no image at all cannot be used** — that is most real-world PDFs, and
+  no amount of tuning changes it.
 - Re-saving the document from Word, or running a PDF through an
   optimizer/print-to-PDF, recompresses the picture and destroys the
-  payload.
+  payload. Verify detects a missing, invalid, or corrupted payload and
+  says so; it cannot tell you which process destroyed it. It never
+  returns partially recovered text.
+- The two **image** modes (`Image in Image`, `Text in Image`) predate the
+  envelope and still have no magic marker or checksum: Verify on a file
+  that never went through Embed is detected heuristically, so a lucky
+  carrier could yield a short run of junk. They have no encryption
+  option either.
+- Requires `pikepdf`, `jpeglib` and `cryptography` for the document
+  modes, on top of the repo's existing cv2/numpy.
