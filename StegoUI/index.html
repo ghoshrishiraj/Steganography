@@ -197,6 +197,13 @@
 
   .subresult { margin-top: 20px; border-top: 1px solid var(--hairline); padding-top: 18px; }
   .note { font-size: 12px; color: var(--muted); text-align: center; margin-top: 14px; }
+  /* A caveat the user has to actually read — an added carrier changes what
+     they are getting. Promoted out of muted grey without adding a hue. */
+  .note.warn {
+    color: var(--text); text-align: left; line-height: 1.55;
+    border-left: 2px solid var(--jade); background: rgba(46,184,138,0.06);
+    padding: 10px 12px; border-radius: 0 4px 4px 0;
+  }
 
   /* Empty state — bits waiting to be written */
   .result:not(.hidden) ~ .empty { display: none; }
@@ -676,7 +683,12 @@
       $(`size-${tag}`).textContent = kb(j.doc);
       showCarrier($(`out-${tag}`), j.preview);   // text-only docs have no picture
       $(`cap-${tag}`).textContent = j.stats;
-      if (j.note) $(`note-${tag}`).textContent = j.note;
+      const note = $(`note-${tag}`);
+      if (j.note) note.textContent = j.note;
+      // An added carrier is a different bargain from editing a picture the
+      // document already had, so its caveat is promoted out of the muted
+      // footnote style rather than sitting where nobody reads it.
+      note.classList.toggle('warn', !!j.added_carrier);
     });
   }
 

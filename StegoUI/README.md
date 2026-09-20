@@ -59,7 +59,7 @@ JSON in/out; images travel as base64 PNG data URLs.
 | `POST /api/text/verify` | `{embed}` | `{text, cover}` |
 | `POST /api/docx/embed` | `{doc, text, password?}` | `{doc, name, preview, stats, note}` |
 | `POST /api/docx/verify` | `{doc, password?}` | `{text, preview, stats}` |
-| `POST /api/pdf/embed` | `{doc, text, password?}` | `{doc, name, preview, stats}` |
+| `POST /api/pdf/embed` | `{doc, text, password?}` | `{doc, name, preview, stats, note, added_carrier}` |
 | `POST /api/pdf/verify` | `{doc, password?}` | `{text, preview, stats}` |
 
 `bits` (image endpoints only) selects the LSB depth: `2` (default — better
@@ -101,10 +101,12 @@ length.
 python StegoUI\run_tests.py
 ```
 
-49 integration checks over real HTTP against a live server: every mode
+52 integration checks over real HTTP against a live server: every mode
 round-trips, encrypted and plaintext payloads, wrong/missing passwords,
-legacy pre-envelope payloads, corruption, and every rejection path
-returning a readable 400 rather than a 500.
+legacy pre-envelope payloads, corruption, every rejection path returning
+a readable 400 rather than a 500, and — for PDFs that need an added
+carrier — that the response flags it, that the warning names both costs,
+and that every page still renders pixel-identically through the API.
 
 Honest limits (same as the pipelines):
 
@@ -119,13 +121,17 @@ Honest limits (same as the pipelines):
   as invisible characters, if text capacity allows (≈ one byte per eight
   visible characters). Retyping the text or pasting it as plain text
   strips those characters.
-- **PDF** needs an 8-bit RGB image. Lossless images take the payload in
-  their samples; JPEGs are edited in the DCT domain and stay JPEGs.
+- **PDF** prefers a real 8-bit RGB image: lossless ones take the payload
+  in their samples, JPEGs are edited in the DCT domain and stay JPEGs.
   Cross-reference and object streams, indirect lengths, and multiple
-  images are handled. Signed documents, encrypted PDFs, and
-  CMYK/greyscale images are rejected with a clear message. **A PDF with
-  no image at all cannot be used** — that is most real-world PDFs, and
-  no amount of tuning changes it.
+  images are handled. Signed and encrypted PDFs are rejected with a
+  clear message.
+- **A PDF with no picture — or none with room — gets a carrier image
+  added.** It is never drawn, so every page renders exactly as before
+  (verified pixel-for-pixel by two engines). The UI says so, because it
+  is a different bargain: the carrier is easy to spot in the file
+  structure, and anything that rebuilds the PDF takes the payload with
+  it. See [`../testing/LSB2_pdf/README.md`](../testing/LSB2_pdf/README.md).
 - Re-saving the document from Word, or running a PDF through an
   optimizer/print-to-PDF, recompresses the picture and destroys the
   payload. Verify detects a missing, invalid, or corrupted payload and
