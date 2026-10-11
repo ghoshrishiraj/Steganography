@@ -281,6 +281,10 @@
           <option value="4">4-bit</option>
         </select>
       </label>
+      <label class="secret hidden" id="pwrap-ie"><span>Password (optional)</span>
+        <input type="password" id="ie-pw" autocomplete="new-password"
+               placeholder="leave blank — 4-bit already hides the pattern">
+      </label>
       <button class="go" id="btn-ie">Embed</button>
       <div class="msg" id="msg-ie"></div>
     </div>
@@ -292,7 +296,7 @@
           <div class="cap" id="cap-ie"></div>
           <a id="dl-ie" download="embed.png">download embed.png</a>
         </div>
-        <p class="note">Keep it as PNG — re-saving as JPEG destroys the hidden payload.</p>
+        <p class="note" id="note-ie">Keep it as PNG — re-saving as JPEG destroys the hidden payload.</p>
       </div>
       <div class="empty">
         <div class="dots" aria-hidden="true"></div>
@@ -318,6 +322,10 @@
         </select>
       </label>
       <p class="depth-hint">use the same depth the image was embedded with</p>
+      <label class="secret hidden" id="pwrap-iv"><span>Password (optional)</span>
+        <input type="password" id="iv-pw" autocomplete="current-password"
+               placeholder="only if a password was set when embedding">
+      </label>
       <button class="go" id="btn-iv">Verify</button>
       <div class="msg" id="msg-iv"></div>
     </div>
@@ -576,6 +584,19 @@
 
   const bitsOf = id => +$(id).value;
 
+  // The image password only exists on the 4-bit channel, so the box only
+  // appears there. Blank stays the normal one-click path either way.
+  [['bits-ie', 'pwrap-ie', 'ie-pw'], ['bits-iv', 'pwrap-iv', 'iv-pw']]
+    .forEach(([sel, wrap, box]) => {
+      const sync = () => {
+        const on = bitsOf(sel) === 4;
+        $(wrap).classList.toggle('hidden', !on);
+        if (!on) $(box).value = '';           // never send a stale password
+      };
+      $(sel).addEventListener('change', sync);
+      sync();
+    });
+
   document.querySelectorAll('.drop').forEach(drop => {
     const input = drop.querySelector('input');
     input.onchange = () => {
@@ -632,14 +653,18 @@
     if (!files['drop-ie-cover'] || !files['drop-ie-secret'])
       throw new Error('upload both the cover image and the secret image first');
     const j = await post('/api/image/embed',
-      { cover: files['drop-ie-cover'], secret: files['drop-ie-secret'], bits: bitsOf('bits-ie') });
+      { cover: files['drop-ie-cover'], secret: files['drop-ie-secret'],
+        bits: bitsOf('bits-ie'), password: pw('ie-pw') });
     $('out-ie').src = j.embed; $('dl-ie').href = j.embed; $('cap-ie').textContent = j.stats;
+    const note = $('note-ie');
+    if (j.note) note.textContent = j.note;
+    note.classList.toggle('warn', bitsOf('bits-ie') === 4 && !j.encrypted);
   });
 
   run('btn-iv', 'msg-iv', 'res-iv', async () => {
     if (!files['drop-iv-embed']) throw new Error('upload the embedded image first');
     const j = await post('/api/image/verify',
-      { embed: files['drop-iv-embed'], bits: bitsOf('bits-iv') });
+      { embed: files['drop-iv-embed'], bits: bitsOf('bits-iv'), password: pw('iv-pw') });
     $('out-iv-cover').src = j.cover; $('dl-iv-cover').href = j.cover;
     $('out-iv-secret').src = j.secret; $('dl-iv-secret').href = j.secret;
     $('cap-iv').textContent = j.stats;

@@ -27,8 +27,35 @@ for _p in (TESTING, os.path.join(TESTING, 'LSB2_pdf'), HERE):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import cv2                                                # noqa: E402
+import numpy as np                                        # noqa: E402
+
 import fixtures as F                                      # noqa: E402
 from harness import Suite                                 # noqa: E402
+
+
+def _load(alias, *rel):
+    """Load a repo module by path — `import encryption` would collide with
+    the identically named file in LSB2_pdf, which is also on sys.path."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(alias, os.path.join(ROOT, *rel))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+img_enc = _load('t_img_enc', 'testing', 'LSB2_image', 'encryption.py')
+
+
+def decode(data):
+    """PNG bytes -> BGR array."""
+    return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+
+
+def encode(img):
+    """BGR array -> PNG bytes."""
+    return cv2.imencode('.png', img, [cv2.IMWRITE_PNG_COMPRESSION, 9])[1].tobytes()
+
 
 ASCII = 'Good Afternoon'
 UNICODE = 'Round 2 — café ₹500 ☕ 2026-09-20 ok!'
@@ -104,9 +131,19 @@ def run(s):
             lambda: (lambda r: (r[0] == 200 and b'<title>' in r[1],
                                 f'{r[0]}, {len(r[1])} bytes'))(get('/')))
     def password_fields():
-        n = get('/')[1].count(b'type="password"')
-        return n == 4, f'{n} password inputs (docx/pdf x embed/verify)'
+        page = get('/')[1]
+        n = page.count(b'type="password"')
+        return n == 6, f'{n} password inputs (docx/pdf/image x embed/verify)'
     s.check('the page exposes the password fields', password_fields)
+
+    def image_password_starts_hidden():
+        """4-bit only, and the depth selector starts on 2-bit, so the box must
+        be hidden until someone asks for it — the normal path is one click."""
+        page = get('/')[1].decode('utf-8', 'replace')
+        return all(f'class="secret hidden" id="pwrap-{t}"' in page
+                   for t in ('ie', 'iv')), 'image password boxes start hidden'
+    s.check('the image password box is hidden until 4-bit is chosen',
+            image_password_starts_hidden)
     s.check('GET /favicon.ico is handled',
             lambda: (lambda r: (r[0] == 204, str(r[0])))(get('/favicon.ico')))
     s.check('unknown route 404s',
@@ -217,6 +254,99 @@ def run(s):
             st2, v = post('/api/image/verify', {'embed': j['embed'], 'bits': bits})
             return st2 == 200 and 'secret' in v, f'{bits}-bit: {j["stats"][:50]}'
         s.check(f'image in image, {bits}-bit', img_in_img)
+
+    # ------------------------------------------- improved 4-bit image mode
+    s.section('4-bit image mode: quality by default, password optional')
+
+    def img4(password=None, secret_seed=9):
+        secret = F.png(40, 30, seed=secret_seed)
+        body = {'cover': url(cover, 'image/png'),
+                'secret': url(secret, 'image/png'), 'bits': 4}
+        if password is not None:
+            body['password'] = password
+        return post('/api/image/embed', body)
+
+    def blank_password_is_one_click():
+        st, j = img4()
+        if st != 200:
+            return False, f'{st}: {j.get("error")}'
+        st2, v = post('/api/image/verify', {'embed': j['embed'], 'bits': 4})
+        return st2 == 200 and not j['encrypted'], 'no password needed anywhere'
+    s.check('blank password: embed and verify with no extra input',
+            blank_password_is_one_click)
+
+    def quality_note_is_not_called_encryption():
+        st, j = img4()
+        note = j['note'].lower()
+        return ('not encryption' in note and 'add a password' in note
+                and 'encrypted with your password' not in note), \
+            'the unkeyed note says plainly that it is not encryption'
+    s.check('the no-password note does not claim encryption',
+            quality_note_is_not_called_encryption)
+
+    def password_round_trip():
+        st, j = img4(password='hunter2')
+        if st != 200:
+            return False, f'{st}: {j.get("error")}'
+        st2, v = post('/api/image/verify',
+                      {'embed': j['embed'], 'bits': 4, 'password': 'hunter2'})
+        return st2 == 200 and j['encrypted'] and 'secret' in v, j['stats'][-40:]
+    s.check('password: embed and verify round trip', password_round_trip)
+
+    def quality_is_the_same_either_way():
+        """The whole point: the visual improvement is not gated on a password."""
+        base = decode(cover).astype(int)
+        ia = decode(raw(img4(secret_seed=5)[1]['embed'])).astype(int)
+        ib = decode(raw(img4(password='hunter2', secret_seed=5)[1]['embed'])).astype(int)
+        ca, cb = np.abs(ia - base), np.abs(ib - base)
+        return (ia.shape == ib.shape
+                and abs(ca.mean() - cb.mean()) < 0.05
+                and abs((ca > 8).mean() - (cb > 8).mean()) < 0.01), \
+            f'mean |diff| {ca.mean():.3f} vs {cb.mean():.3f}'
+    s.check('the visual result is the same with and without a password',
+            quality_is_the_same_either_way)
+
+    for label, body, expect in [
+        ('missing password', {'bits': 4}, 'supply the password'),
+        ('wrong password', {'bits': 4, 'password': 'nope'}, 'wrong password'),
+    ]:
+        def pw_error(body=body, expect=expect):
+            st, j = img4(password='hunter2')
+            st2, v = post('/api/image/verify', dict(body, embed=j['embed']))
+            return st2 == 400 and expect in v.get('error', ''), \
+                f'{st2} "{v.get("error", "")[:52]}"'
+        s.check(f'4-bit {label} -> readable 400', pw_error)
+
+    def password_on_unprotected_image():
+        st, j = img4()
+        st2, v = post('/api/image/verify',
+                      {'embed': j['embed'], 'bits': 4, 'password': 'hunter2'})
+        return st2 == 400 and 'leave the password empty' in v.get('error', ''), \
+            f'{st2} "{v.get("error", "")[:52]}"'
+    s.check('4-bit password given for an image without one -> readable 400',
+            password_on_unprotected_image)
+
+    def password_needs_four_bits():
+        st, j = post('/api/image/embed',
+                     {'cover': url(cover, 'image/png'),
+                      'secret': url(F.png(40, 30, seed=9), 'image/png'),
+                      'bits': 2, 'password': 'hunter2'})
+        return st == 400 and 'needs 4-bit depth' in j.get('error', ''), \
+            f'{st} "{j.get("error", "")[:52]}"'
+    s.check('2-bit with a password -> readable 400', password_needs_four_bits)
+
+    def legacy_four_bit_still_verifies():
+        """An embed made before this change has no v3 header; it must still
+        come back through the same endpoint, with no password involved."""
+        cov, sec = decode(cover), decode(F.png(40, 30, seed=9))
+        old = img_enc.encrypt(cov, sec, 4, whiten=False, scatter=False, opap=False)
+        st, v = post('/api/image/verify',
+                     {'embed': url(encode(old), 'image/png'), 'bits': 4})
+        if st != 200:
+            return False, f'{st}: {v.get("error")}'
+        got = decode(raw(v['secret']))
+        return np.array_equal(sec >> 4, got >> 4), 'pre-v3 raster embed still reads'
+    s.check('a legacy 4-bit embed still verifies', legacy_four_bit_still_verifies)
 
     # --------------------------------------------------- encryption paths
     s.section('password handling')
