@@ -3,7 +3,10 @@
 Single-page web app. Pick a mode from the dropdown, then Embed or Verify:
 
 - **Image in Image** — `testing/LSB2_image` (secret image serialized into the
-  cover's 2 or 4 LSBs; cover keeps its native size; oversized secrets rejected)
+  cover's 2 or 4 LSBs; cover keeps its native size; oversized secrets rejected).
+  At 4-bit the payload is automatically whitened, spread across the whole
+  cover and pixel-adjusted so the secret's pattern does not show through —
+  no password needed. A password is offered there as an extra.
 - **Text in Image** — `testing/LSB2_text` (UTF-8 text, lossless recovery)
 - **Text in Word (.docx)** — `testing/LSB2_docx` (hidden in the smallest
   picture with enough capacity, otherwise as invisible characters in the
@@ -53,8 +56,8 @@ JSON in/out; images travel as base64 PNG data URLs.
 
 | endpoint | body | response |
 |---|---|---|
-| `POST /api/image/embed` | `{cover, secret, bits?}` | `{embed, stats}` |
-| `POST /api/image/verify` | `{embed, bits?}` | `{cover, secret, stats}` |
+| `POST /api/image/embed` | `{cover, secret, bits?, password?}` | `{embed, stats, note, encrypted}` |
+| `POST /api/image/verify` | `{embed, bits?, password?}` | `{cover, secret, stats}` |
 | `POST /api/text/embed` | `{cover, text}` | `{embed, stats}` |
 | `POST /api/text/verify` | `{embed}` | `{text, cover}` |
 | `POST /api/docx/embed` | `{doc, text, password?}` | `{doc, name, preview, stats, note}` |
@@ -66,10 +69,17 @@ JSON in/out; images travel as base64 PNG data URLs.
 hiding) or `4` (better recovery). Verify must use the same depth the image
 was embedded with; the UI exposes this as the 2-bit / 4-bit selector.
 
-`password` (document endpoints only) is optional. Supplied and non-empty,
-the payload is sealed with AES-256-GCM before it is hidden; absent or
-empty means hide without encrypting. An empty string is treated as
-absent, so a blank box in the UI does the obvious thing.
+`password` is optional everywhere it appears. Supplied and non-empty, the
+payload is encrypted before it is hidden — AES-256-GCM for the document
+modes, a scrypt-keyed SHAKE-256 stream plus a keyed tag for 4-bit images;
+absent or empty means hide without encrypting. An empty string is treated as
+absent, so a blank box in the UI does the obvious thing. On the image
+endpoints a password requires `bits: 4`; the 2-bit layout has no header
+field to carry one and says so.
+
+The 4-bit image quality improvements are **not** part of that: they run from
+a seed stored openly in the image and are identical whether or not a password
+is given (measured within 0.02 dB PSNR). Do not read them as encryption.
 
 Errors: HTTP 400/500 with `{error: message}`.
 
@@ -101,12 +111,16 @@ length.
 python StegoUI\run_tests.py
 ```
 
-52 integration checks over real HTTP against a live server: every mode
+62 integration checks over real HTTP against a live server: every mode
 round-trips, encrypted and plaintext payloads, wrong/missing passwords,
 legacy pre-envelope payloads, corruption, every rejection path returning
 a readable 400 rather than a 500, and — for PDFs that need an added
 carrier — that the response flags it, that the warning names both costs,
 and that every page still renders pixel-identically through the API.
+For 4-bit images: that a blank password is one click, that the note does
+not call whitening encryption, that the visual result is the same with and
+without a password, that legacy 4-bit embeds still verify, and that
+missing/wrong/unnecessary passwords each return their own readable 400.
 
 Honest limits (same as the pipelines):
 
@@ -137,10 +151,14 @@ Honest limits (same as the pipelines):
   payload. Verify detects a missing, invalid, or corrupted payload and
   says so; it cannot tell you which process destroyed it. It never
   returns partially recovered text.
-- The two **image** modes (`Image in Image`, `Text in Image`) predate the
-  envelope and still have no magic marker or checksum: Verify on a file
-  that never went through Embed is detected heuristically, so a lucky
-  carrier could yield a short run of junk. They have no encryption
-  option either.
+- **4-bit Image in Image** hides the secret's pattern automatically, but it
+  is not invisible: 2-bit still scores ~8 dB better on PSNR, and the payload
+  stays detectable by standard steganalysis. Its CRC32 catches accidental
+  damage, not deliberate tampering. Without a password there is no
+  confidentiality at all — the seed is in the image.
+- **2-bit Image in Image and Text in Image** predate all of this and still
+  have no magic marker or checksum: Verify on a file that never went through
+  Embed is detected heuristically, so a lucky carrier could yield a short run
+  of junk. Neither takes a password.
 - Requires `pikepdf`, `jpeglib` and `cryptography` for the document
   modes, on top of the repo's existing cv2/numpy.

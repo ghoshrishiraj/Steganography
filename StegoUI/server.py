@@ -5,7 +5,16 @@ reuses the exact encrypt/decrypt implementations from
 testing/LSB2_image (image in image) and testing/LSB2_text (text in
 image) — no algorithm code is duplicated here.
 
-Run:  python StegoUI\\server.py [port]      (default port 8000)
+Run (foreground, blocks until Ctrl+C):
+  python StegoUI\\server.py [port]        (default port 8000)
+
+Run (detached, survives the launching terminal closing):
+  python StegoUI\\server.py --up [port]    builds/starts the server
+  python StegoUI\\server.py --down [port]  stops it (default port 8000)
+
+--up writes its PID to StegoUI/.server.pid and its output to
+StegoUI/.server.log; --down reads that PID file and, if it is stale
+or missing, falls back to killing whatever is listening on the port.
 
 Image modes need only stdlib http.server + the repo's cv2/numpy; the
 document modes additionally need pikepdf, jpeglib and cryptography.
@@ -23,7 +32,10 @@ import base64
 import importlib.util
 import json
 import os
+import subprocess
 import sys
+import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
@@ -32,6 +44,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 MAX_BODY = 64 * 1024 * 1024
+PID_FILE = os.path.join(HERE, '.server.pid')
+LOG_FILE = os.path.join(HERE, '.server.log')
 
 
 def _load(alias, *rel):
@@ -84,30 +98,60 @@ def read_bits(req):
     return bits
 
 
+def image_password(req, bits):
+    """The image password only exists on the 4-bit channel — the 2-bit layout
+    has no header field to put one in."""
+    password = read_password(req)
+    if password and bits != 4:
+        raise ValueError('a password needs 4-bit depth — switch the bit depth '
+                         'to 4-bit, or clear the password box')
+    return password
+
+
 def api_image_embed(req):
     bits = read_bits(req)
+    password = image_password(req, bits)
     cover = read_image(req.get('cover', ''), 'cover image')
     secret = read_image(req.get('secret', ''), 'secret image')
-    embed = img_enc.encrypt(cover, secret, bits)
-    used = img_enc.HEADER_SLOTS + secret.size
+    embed = img_enc.encrypt(cover, secret, bits, password=password)
+    used = img_enc.header_channels(bits) + secret.size
+    if bits != 4:
+        note = 'Keep it as PNG — re-saving as JPEG destroys the hidden payload.'
+    elif password:
+        note = ('Hidden with the improved 4-bit channel and encrypted with your '
+                'password. Keep the password: there is no way to recover the '
+                'secret without it. Keep the file as PNG — re-saving as JPEG '
+                'destroys the payload.')
+    else:
+        note = ('Hidden with the improved 4-bit channel: the payload is spread '
+                'across the whole cover and scrambled so the secret\'s own '
+                'pattern does not show through. That is a visual measure, not '
+                'encryption — the seed is stored in the image, so anyone can '
+                'undo it. Add a password if the secret needs to stay secret. '
+                'Keep the file as PNG — re-saving as JPEG destroys the payload.')
     return {
         'embed': png_data_url(embed),
         'stats': f'LSB-{bits} · {secret.shape[1]}×{secret.shape[0]} secret embedded into '
                  f'{embed.shape[1]}×{embed.shape[0]} cover — '
-                 f'{100 * used / embed.size:.1f}% of channels used',
+                 f'{100 * used / embed.size:.1f}% of channels used'
+                 + (' · encrypted' if password else ''),
+        'note': note,
+        'encrypted': bool(password),
     }
 
 
 def api_image_verify(req):
     bits = read_bits(req)
+    password = image_password(req, bits)
     embed = read_image(req.get('embed', ''), 'embedded image')
     rng = np.random.default_rng(img_dec.SEED)
-    cover, secret = img_dec.decrypt(embed, rng, bits)
+    cover, secret = img_dec.decrypt(embed, rng, bits, password=password)
     return {
         'cover': png_data_url(cover),
         'secret': png_data_url(secret),
         'stats': f'LSB-{bits} · recovered secret {secret.shape[1]}×{secret.shape[0]}, '
-                 f'cover {cover.shape[1]}×{cover.shape[0]}',
+                 f'cover {cover.shape[1]}×{cover.shape[0]}'
+                 + (' · decrypted with the password' if password else ''),
     }
 
 
@@ -324,11 +368,154 @@ class Handler(BaseHTTPRequestHandler):
         print(f'{self.address_string()} - {fmt % args}')
 
 
-def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+def _run(port):
+    """Foreground, blocking — unchanged behaviour of plain `server.py [port]`."""
     server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
     print(f'StegoUI running at http://localhost:{port}   (Ctrl+C to stop)')
     server.serve_forever()
+
+
+# --------------------------------------------------------------------------
+# --up / --down — detached process management, so closing the terminal that
+# started the server does not stop it, and a later session (which has no
+# memory of that terminal) can still find and stop it.
+# --------------------------------------------------------------------------
+
+def _is_serving(port):
+    """True if something StegoUI-shaped is already answering on this port."""
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=1) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _wait_until_serving(port, tries=15, delay=0.35):
+    for _ in range(tries):
+        if _is_serving(port):
+            return True
+        time.sleep(delay)
+    return False
+
+
+def _read_pid():
+    try:
+        with open(PID_FILE) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _pid_alive(pid):
+    """Process existence check, no permission to signal it required."""
+    if os.name == 'nt':
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not h:
+            return False
+        ctypes.windll.kernel32.CloseHandle(h)
+        return True
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _pids_on_port(port):
+    """Fallback for a server with no (or a stale) pidfile: whatever is
+    LISTENing on the port, found the same way a human would from a shell."""
+    pids = set()
+    try:
+        if os.name == 'nt':
+            out = subprocess.run(['netstat', '-ano'], capture_output=True,
+                                 text=True, timeout=5).stdout
+            for line in out.splitlines():
+                parts = line.split()
+                if (len(parts) == 5 and parts[0] == 'TCP'
+                        and parts[1].endswith(f':{port}') and parts[3] == 'LISTENING'):
+                    pids.add(int(parts[4]))
+        else:
+            out = subprocess.run(['lsof', '-ti', f'tcp:{port}'], capture_output=True,
+                                 text=True, timeout=5).stdout
+            pids.update(int(x) for x in out.split())
+    except Exception:
+        pass
+    return pids
+
+
+def _kill(pid):
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True)
+        return
+    import signal
+    try:
+        os.kill(pid, signal.SIGTERM)
+        time.sleep(0.4)
+        if _pid_alive(pid):
+            os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def cmd_up(port):
+    """Build/start the server detached, so it outlives this terminal."""
+    if _is_serving(port):
+        print(f'StegoUI already running at http://localhost:{port}')
+        return
+    popen_kwargs = {}
+    if os.name == 'nt':
+        DETACHED_PROCESS = 0x00000008
+        CREATE_NEW_PROCESS_GROUP = 0x00000200
+        popen_kwargs['creationflags'] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_kwargs['start_new_session'] = True
+    log = open(LOG_FILE, 'ab')
+    proc = subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), str(port)],
+        stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+        **popen_kwargs)
+    with open(PID_FILE, 'w') as f:
+        f.write(str(proc.pid))
+    if _wait_until_serving(port):
+        print(f'StegoUI up at http://localhost:{port}   (pid {proc.pid})')
+    else:
+        print(f'StegoUI did not come up in time — check {LOG_FILE}')
+        sys.exit(1)
+
+
+def cmd_down(port):
+    """Stop the server: the tracked pid if it is still ours, else whatever
+    is actually listening on the port — so this works even for a server
+    that was started some other way (no pidfile, or one from a dead run)."""
+    pid = _read_pid()
+    stopped = []
+    if pid and _pid_alive(pid):
+        _kill(pid)
+        stopped.append(pid)
+    for p in _pids_on_port(port):
+        if p not in stopped:
+            _kill(p)
+            stopped.append(p)
+    try:
+        os.remove(PID_FILE)
+    except OSError:
+        pass
+    if stopped:
+        print(f'StegoUI stopped (pid {", ".join(map(str, stopped))})')
+    else:
+        print(f'StegoUI is not running on port {port}')
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv and argv[0] == '--up':
+        cmd_up(int(argv[1]) if len(argv) > 1 else 8000)
+    elif argv and argv[0] == '--down':
+        cmd_down(int(argv[1]) if len(argv) > 1 else 8000)
+    else:
+        _run(int(argv[0]) if argv else 8000)
 
 
 if __name__ == '__main__':
