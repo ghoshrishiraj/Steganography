@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# Generated LSB-4 comparison renders (about 24 MB); regenerate with
+# testing/LSB2_image/run_test_lsb4.py
+testing/LSB2_image/renders/
+
+# Local working files, not part of the project
+.claude/
+.impeccable/
+findings/
+working.md
+StegoUI/.server.log
+/decrypt_secret.png
+/sample_Stego.html
