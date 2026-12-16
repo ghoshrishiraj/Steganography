@@ -36,52 +36,58 @@ so the server loads them by file path rather than with `import`.
 ```mermaid
 flowchart TD
     user(["Browser"]) -->|"upload, Embed or Verify"| server["StegoUI/server.py<br/>JSON API on localhost"]
-    server --> img["LSB2_image/<br/>encryption.py<br/>decryption.py"]
-    server --> txt["LSB2_text/<br/>encryption.py<br/>decryption.py"]
-    server --> dx["LSB2_docx/<br/>encryption.py<br/>decryption.py"]
-    server --> pd["LSB2_pdf/<br/>encryption.py<br/>decryption.py"]
-    img -->|"4-bit only"| scatter["scatter.py<br/>whiten, spread,<br/>optional password"]
-    dx & pd --> common["testing/common<br/>shared codecs"]
-```
+    uitests["StegoUI/run_tests.py<br/>end-to-end tests"] -->|"loads in-process,<br/>tests over HTTP"| server
 
-Text in Image and 2-bit Image in Image use no shared code. The two
-document modes do:
+    subgraph image["Image modes (testing/)"]
+        img["LSB2_image/<br/>encryption.py<br/>decryption.py"]
+        txt["LSB2_text/<br/>encryption.py<br/>decryption.py"]
+        scatter["LSB2_image/scatter.py<br/>whiten, spread,<br/>optional password"]
+        metrics["LSB2_image/run_test.py<br/>run_test_lsb4.py<br/>MSE, PSNR, SSIM"]
+    end
 
-**Word**
+    subgraph docs["Document modes (testing/)"]
+        dx["LSB2_docx/<br/>encryption.py<br/>decryption.py"]
+        pd["LSB2_pdf/<br/>encryption.py<br/>decryption.py"]
+        tl["textlayer.py<br/>invisible characters"]
+        dxC["docxcarrier.py<br/>finds a PNG with room"]
+        pdC["pdfcarrier.py<br/>finds and rewrites<br/>an image"]
+        syn["synthetic.py<br/>adds a carrier image"]
+    end
 
-```mermaid
-flowchart TD
-    dx["LSB2_docx/<br/>encryption.py<br/>decryption.py"]
-    dx --> env["common/envelope.py<br/>CRC32, AES-256-GCM"]
-    dx -->|"fallback"| tl["textlayer.py<br/>invisible characters"]
-    dx --> dxC["docxcarrier.py<br/>finds a PNG with room"]
-    dx --> lsb["common/lsbbytes.py<br/>bytes in pixel LSBs"]
-    dxC --> lsb
-    dxC --> png["common/pngtools.py<br/>PNG re-encoding"]
-```
+    subgraph common["Shared codecs (testing/common/)"]
+        png["pngtools.py<br/>PNG re-encoding"]
+        lsb["lsbbytes.py<br/>bytes in pixel LSBs"]
+        dct["jpegdct.py<br/>bytes in JPEG DCT"]
+        env["envelope.py<br/>CRC32, AES-256-GCM"]
+    end
 
-**PDF**
+    subgraph orig["Original scripts (repo root)"]
+        legacy["main.py, psnr.py,<br/>ssim.py, mse_val.py, etc.<br/>run on their own"]
+    end
 
-```mermaid
-flowchart TD
-    pd["LSB2_pdf/<br/>encryption.py<br/>decryption.py"] --> pdC["pdfcarrier.py<br/>finds and rewrites an image"]
-    server["StegoUI/server.py"] -->|"carrier preview"| pdC
-    pd --> env["common/envelope.py<br/>CRC32, AES-256-GCM"]
-    pdC -->|"lossless image"| lsb["common/lsbbytes.py<br/>bytes in pixel LSBs"]
-    pdC -->|"JPEG"| dct["common/jpegdct.py<br/>bytes in JPEG DCT"]
-    pdC -->|"no image with room"| syn["synthetic.py<br/>adds a carrier image"]
+    server --> img & txt & dx & pd
+    server -->|"carrier preview"| pdC
+    img -->|"4-bit only"| scatter
+    metrics -->|"measures"| img
+
+    dx -->|"fallback"| tl
+    dx --> dxC
+    dx --> lsb
+    dx --> env
+    dxC --> png & lsb & env
+    pd --> pdC
+    pd --> env
+    pdC -->|"lossless image"| lsb
+    pdC -->|"JPEG"| dct
+    pdC -->|"no image with room"| syn
     syn --> lsb
+    lsb & dct -.->|"error types"| env
 ```
 
-All algorithm folders are under [`testing/`](testing/). Outside the app:
-
-- [`StegoUI/run_tests.py`](StegoUI/run_tests.py) loads `server.py` in the
-  same process and tests it over HTTP.
-- [`testing/LSB2_image/run_test.py`](testing/LSB2_image/run_test.py) and
-  [`run_test_lsb4.py`](testing/LSB2_image/run_test_lsb4.py) compute MSE,
-  PSNR and SSIM and write them to `metric.md` and `lsb4.md`.
-- The top-level scripts (`main.py`, `psnr.py`, `ssim.py`, `mse_val.py`, …)
-  are the original version and run on their own.
+All algorithm folders are under [`testing/`](testing/). Text in Image and
+2-bit Image in Image use no shared code; the Word and PDF modes share
+[`testing/common/`](testing/common/). The image metric scripts write their
+results to `metric.md` and `lsb4.md`.
 
 ## Optional encryption
 
