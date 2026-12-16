@@ -25,6 +25,64 @@ with its own README:
 [`LSB2_docx`](testing/LSB2_docx/README.md),
 [`LSB2_pdf`](testing/LSB2_pdf/README.md).
 
+## How it fits together
+
+Each arrow is a real call in the code. The browser talks to one server,
+which hands each request to that mode's `encryption.py` (Embed) or
+`decryption.py` (Verify). Both files in a pair call the same helpers, so
+each pair is one box. Every folder has its own pair with the same names,
+so the server loads them by file path rather than with `import`.
+
+```mermaid
+flowchart TD
+    user(["Browser"]) -->|"upload, Embed or Verify"| server["StegoUI/server.py<br/>JSON API on localhost"]
+    server --> img["LSB2_image/<br/>encryption.py<br/>decryption.py"]
+    server --> txt["LSB2_text/<br/>encryption.py<br/>decryption.py"]
+    server --> dx["LSB2_docx/<br/>encryption.py<br/>decryption.py"]
+    server --> pd["LSB2_pdf/<br/>encryption.py<br/>decryption.py"]
+    img -->|"4-bit only"| scatter["scatter.py<br/>whiten, spread,<br/>optional password"]
+    dx & pd --> common["testing/common<br/>shared codecs"]
+```
+
+Text in Image and 2-bit Image in Image use no shared code. The two
+document modes do:
+
+**Word**
+
+```mermaid
+flowchart TD
+    dx["LSB2_docx/<br/>encryption.py<br/>decryption.py"]
+    dx --> env["common/envelope.py<br/>CRC32, AES-256-GCM"]
+    dx -->|"fallback"| tl["textlayer.py<br/>invisible characters"]
+    dx --> dxC["docxcarrier.py<br/>finds a PNG with room"]
+    dx --> lsb["common/lsbbytes.py<br/>bytes in pixel LSBs"]
+    dxC --> lsb
+    dxC --> png["common/pngtools.py<br/>PNG re-encoding"]
+```
+
+**PDF**
+
+```mermaid
+flowchart TD
+    pd["LSB2_pdf/<br/>encryption.py<br/>decryption.py"] --> pdC["pdfcarrier.py<br/>finds and rewrites an image"]
+    server["StegoUI/server.py"] -->|"carrier preview"| pdC
+    pd --> env["common/envelope.py<br/>CRC32, AES-256-GCM"]
+    pdC -->|"lossless image"| lsb["common/lsbbytes.py<br/>bytes in pixel LSBs"]
+    pdC -->|"JPEG"| dct["common/jpegdct.py<br/>bytes in JPEG DCT"]
+    pdC -->|"no image with room"| syn["synthetic.py<br/>adds a carrier image"]
+    syn --> lsb
+```
+
+All algorithm folders are under [`testing/`](testing/). Outside the app:
+
+- [`StegoUI/run_tests.py`](StegoUI/run_tests.py) loads `server.py` in the
+  same process and tests it over HTTP.
+- [`testing/LSB2_image/run_test.py`](testing/LSB2_image/run_test.py) and
+  [`run_test_lsb4.py`](testing/LSB2_image/run_test_lsb4.py) compute MSE,
+  PSNR and SSIM and write them to `metric.md` and `lsb4.md`.
+- The top-level scripts (`main.py`, `psnr.py`, `ssim.py`, `mse_val.py`, …)
+  are the original version and run on their own.
+
 ## Optional encryption
 
 Steganography hides that a message exists. It does not stop someone who
